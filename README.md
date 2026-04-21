@@ -72,6 +72,23 @@ print(bundle.html_path)
 print(bundle.layout_path)
 ```
 
+## Directory batch scan + upload + auto-download/unzip
+
+This scans a directory, finds supported MinerU files, batches HTML and non-HTML files separately as needed, uploads them, waits for completion, and downloads/extracts every result.
+
+```python
+from mineru_client import MinerUClient
+
+client = MinerUClient(token='YOUR_TOKEN', poll_interval=5, timeout=600)
+bundles = client.precision_parse_local_directory_bundles(
+    './docs',
+    output_dir='./mineru_batches',
+)
+
+for bundle in bundles:
+    print(bundle.task.file_name, bundle.markdown_path, bundle.html_path)
+```
+
 ## Callback signature verification
 
 ```python
@@ -107,6 +124,18 @@ MINERU_TOKEN=*** python3 run_mineru_demo.py \
   --extra-format html
 ```
 
+Precision directory batch scan + bundle download:
+
+```bash
+MINERU_TOKEN=*** python3 run_mineru_demo.py \
+  --mode precision-directory-bundles \
+  --input './docs' \
+  --bundle-output-dir './mineru_batches' \
+  --poll-interval 5 \
+  --timeout 600 \
+  --extra-format html
+```
+
 Agent local file:
 
 ```bash
@@ -122,6 +151,7 @@ python3 run_mineru_demo.py \
 - Agent API does not require a token, but is limited to small single files and does not support HTML.
 - MinerU parsing is asynchronous; this wrapper uploads/submits first, then polls until `done` or `failed`.
 - Precision local uploads use `/api/v4/file-urls/batch` even for a single file.
+- Directory batch mode scans supported extensions only: pdf, doc, docx, ppt, pptx, png, jpg, jpeg, jp2, webp, gif, bmp, html, htm.
 - Agent local uploads use `/api/v1/agent/parse/file` and then PUT the file to the returned signed URL.
 - The wrapper validates local files before creating remote tasks.
 - The wrapper requires HTTPS for signed upload URLs and result URLs.

@@ -316,6 +316,92 @@ class MinerUTests(unittest.TestCase):
         self.assertTrue(verify_callback_signature(uid, seed, content, expected))
         self.assertFalse(verify_callback_signature(uid, seed, content, "bad"))
 
+    def test_precision_directory_bundles_scans_recursive_groups_by_model_and_downloads_all(self):
+        with TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "nested").mkdir()
+            pdf_path = base / "doc.pdf"
+            html_path = base / "nested" / "page.html"
+            ignore_path = base / "notes.txt"
+            pdf_path.write_bytes(b"pdf")
+            html_path.write_text("<html></html>", encoding="utf-8")
+            ignore_path.write_text("ignore me", encoding="utf-8")
+
+            pdf_zip = base / "pdf.zip"
+            html_zip = base / "html.zip"
+            with zipfile.ZipFile(pdf_zip, "w") as zf:
+                zf.writestr("full.md", "# pdf")
+            with zipfile.ZipFile(html_zip, "w") as zf:
+                zf.writestr("full.md", "# html")
+                zf.writestr("main.html", "<main>html</main>")
+
+            base_url = "https://mineru.net"
+            session = FakeSession(
+                {
+                    ("POST", f"{base_url}/api/v4/file-urls/batch"): [
+                        FakeResponse(json_data={"code": 0, "data": {"batch_id": "batch-pdf", "file_urls": ["https://oss.example/pdf"]}}),
+                        FakeResponse(json_data={"code": 0, "data": {"batch_id": "batch-html", "file_urls": ["https://oss.example/html"]}}),
+                    ],
+                    ("PUT", "https://oss.example/pdf"): [FakeResponse(status_code=200)],
+                    ("PUT", "https://oss.example/html"): [FakeResponse(status_code=200)],
+                    ("GET", f"{base_url}/api/v4/extract-results/batch/batch-pdf"): [
+                        FakeResponse(json_data={"code": 0, "data": {"batch_id": "batch-pdf", "extract_result": [
+                            {"file_name": "doc.pdf", "state": "done", "full_zip_url": "https://cdn.example/pdf.zip", "data_id": "0:doc.pdf"}
+                        ]}})
+                    ],
+                    ("GET", f"{base_url}/api/v4/extract-results/batch/batch-html"): [
+                        FakeResponse(json_data={"code": 0, "data": {"batch_id": "batch-html", "extract_result": [
+                            {"file_name": "page.html", "state": "done", "full_zip_url": "https://cdn.example/html.zip", "data_id": "0:page.html"}
+                        ]}})
+                    ],
+                    ("GET", "https://cdn.example/pdf.zip"): [FakeResponse(text=pdf_zip.read_bytes().decode("latin1"))],
+                    ("GET", "https://cdn.example/html.zip"): [FakeResponse(text=html_zip.read_bytes().decode("latin1"))],
+                }
+            )
+            session.responses[("GET", "https://cdn.example/pdf.zip")][0].content = pdf_zip.read_bytes()
+            session.responses[("GET", "https://cdn.example/html.zip")][0].content = html_zip.read_bytes()
+            client = MinerUClient(token="secret", session=session, base_url=base_url, poll_interval=0, timeout=5)
+
+            bundles = client.precision_parse_local_directory_bundles(base, output_dir=base / "out")
+
+            self.assertEqual([bundle.task.file_name for bundle in bundles], ["doc.pdf", "page.html"])
+            self.assertEqual(bundles[0].markdown_path.read_text(), "# pdf")
+            self.assertEqual(bundles[1].markdown_path.read_text(), "# html")
+            self.assertEqual(bundles[1].html_path.name, "main.html")
+            post_calls = [call for call in session.calls if call[0] == "POST"]
+            self.assertEqual(post_calls[0][2]["json"]["model_version"], "vlm")
+            self.assertEqual(post_calls[1][2]["json"]["model_version"], "MinerU-HTML")
+
+    def test_precision_directory_bundles_errors_when_no_supported_files_found(self):
+        with TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "readme.txt").write_text("nothing usable", encoding="utf-8")
+            client = MinerUClient(token="secret", session=FakeSession({}), poll_interval=0)
+            with self.assertRaises(MinerUError):
+                client.precision_parse_local_directory_bundles(base, output_dir=base / "out")
+
+    def test_precision_directory_bundles_rejects_html_specific_incompatible_options_before_upload(self):
+        with TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            (base / "doc.pdf").write_bytes(b"pdf")
+            (base / "page.html").write_text("<html></html>", encoding="utf-8")
+            client = MinerUClient(token="secret", session=FakeSession({}), poll_interval=0)
+            with self.assertRaises(MinerUError):
+                client.precision_parse_local_directory_bundles(base, output_dir=base / "out", page_ranges="1-2")
+
+    def test_precision_directory_bundles_skips_nested_output_directory_when_scanning(self):
+        with TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            out_dir = base / "out"
+            out_dir.mkdir()
+            (base / "doc.pdf").write_bytes(b"pdf")
+            (out_dir / "generated.html").write_text("<html>generated</html>", encoding="utf-8")
+            client = MinerUClient(token="secret", session=FakeSession({}), poll_interval=0)
+
+            paths = client._scan_supported_precision_files(base, recursive=True, exclude_roots=[out_dir])
+
+            self.assertEqual(paths, [base / "doc.pdf"])
+
 
 if __name__ == "__main__":
     unittest.main()

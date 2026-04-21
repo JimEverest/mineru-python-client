@@ -309,6 +309,60 @@ class MinerUClient:
         )[0]
         return self.download_precision_bundle(task, output_dir=output_dir)
 
+    def precision_parse_local_directory_bundles(
+        self,
+        directory: str | os.PathLike[str],
+        *,
+        output_dir: str | os.PathLike[str],
+        recursive: bool = True,
+        language: str = "ch",
+        enable_table: bool = True,
+        enable_formula: bool = True,
+        is_ocr: bool = False,
+        page_ranges: str | None = None,
+        extra_formats: list[str] | None = None,
+    ) -> list[PrecisionBundleResult]:
+        directory_path = Path(directory)
+        output_dir_path = Path(output_dir)
+        supported_paths = self._scan_supported_precision_files(
+            directory_path,
+            recursive=recursive,
+            exclude_roots=[output_dir_path],
+        )
+        if not supported_paths:
+            raise MinerUError(f"No supported MinerU files found in directory: {directory_path}")
+        if any(self._is_html_name(path.name) for path in supported_paths) and (is_ocr or page_ranges):
+            raise MinerUError("Directory batch mode cannot combine HTML files with is_ocr or page_ranges. Split HTML and non-HTML runs, or omit those options.")
+
+        grouped_paths: dict[str, list[Path]] = {}
+        for path in supported_paths:
+            model_version = self._guess_batch_model_version([path])
+            grouped_paths.setdefault(model_version, []).append(path)
+
+        bundles: list[PrecisionBundleResult] = []
+        for model_version, paths in grouped_paths.items():
+            tasks = self.precision_parse_local_files(
+                paths,
+                model_version=model_version,
+                language=language,
+                enable_table=enable_table,
+                enable_formula=enable_formula,
+                is_ocr=is_ocr,
+                page_ranges=page_ranges,
+                extra_formats=extra_formats,
+                wait=True,
+            )
+            bundles.extend(self.download_precision_bundles(tasks, output_dir=output_dir))
+        return bundles
+
+    def download_precision_bundles(
+        self,
+        tasks: Iterable[PrecisionTaskResult],
+        *,
+        output_dir: str | os.PathLike[str],
+    ) -> list[PrecisionBundleResult]:
+        return [self.download_precision_bundle(task, output_dir=output_dir) for task in tasks]
+
     def download_precision_bundle(
         self,
         task: PrecisionTaskResult,
@@ -419,6 +473,10 @@ class MinerUClient:
         if not path.exists() or not path.is_file():
             raise MinerUError(f"Local file not found: {path}")
 
+    def _validate_local_directory(self, path: Path) -> None:
+        if not path.exists() or not path.is_dir():
+            raise MinerUError(f"Local directory not found: {path}")
+
     @staticmethod
     def _ensure_https_url(url: str, field_name: str) -> None:
         if not url.lower().startswith("https://"):
@@ -442,6 +500,40 @@ class MinerUClient:
             matches.extend(root.rglob(pattern))
         matches = sorted({path for path in matches})
         return matches[0] if matches else None
+
+    def _scan_supported_precision_files(
+        self,
+        directory: Path,
+        *,
+        recursive: bool = True,
+        exclude_roots: Iterable[Path] | None = None,
+    ) -> list[Path]:
+        self._validate_local_directory(directory)
+        iterator = directory.rglob("*") if recursive else directory.glob("*")
+        supported_suffixes = {
+            ".pdf", ".doc", ".docx", ".ppt", ".pptx",
+            ".png", ".jpg", ".jpeg", ".jp2", ".webp", ".gif", ".bmp",
+            ".html", ".htm",
+        }
+        exclude_resolved = [path.resolve() for path in (exclude_roots or [])]
+        paths = [
+            path for path in iterator
+            if path.is_file()
+            and path.suffix.lower() in supported_suffixes
+            and not self._is_within_any(path, exclude_resolved)
+        ]
+        return sorted(paths)
+
+    @staticmethod
+    def _is_within_any(path: Path, roots: Iterable[Path]) -> bool:
+        path_resolved = path.resolve()
+        for root in roots:
+            try:
+                if os.path.commonpath([str(root), str(path_resolved)]) == str(root):
+                    return True
+            except ValueError:
+                continue
+        return False
 
     @staticmethod
     def _safe_extract_zip(zip_file: zipfile.ZipFile, destination: Path) -> None:
